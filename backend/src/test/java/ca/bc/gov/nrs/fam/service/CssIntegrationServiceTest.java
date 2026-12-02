@@ -35,6 +35,7 @@ import ca.bc.gov.nrs.fam.dto.CssRoleDeleteResultDto;
 import ca.bc.gov.nrs.fam.dto.CssRoleDto;
 import ca.bc.gov.nrs.fam.dto.CssRoleOptionDto;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleAssignmentRequest;
+import ca.bc.gov.nrs.fam.constants.EmailSendingStatus;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleAssignmentResult;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleRevokeRequest;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleRowDto;
@@ -44,6 +45,7 @@ import ca.bc.gov.nrs.fam.security.AuthorizationService;
 import ca.bc.gov.nrs.fam.security.Requester;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -67,6 +69,7 @@ class CssIntegrationServiceTest {
   @Mock private CssApiService cssApiService;
   @Mock private PermissionAuditWriteService auditWriteService;
   @Mock private AccessGrantedEmailService accessGrantedEmailService;
+  @Mock private AdminAppointedEmailService adminAppointedEmailService;
   @Mock private AssignmentVisibilityService assignmentVisibilityService;
   @Mock private ca.bc.gov.nrs.fam.security.TargetOrganizationGuard targetOrganizationGuard;
   @Mock private ca.bc.gov.nrs.fam.integration.ForestClientIntegrationService
@@ -96,6 +99,10 @@ class CssIntegrationServiceTest {
     // assigned, so by default it hands the results straight back.
     when(accessGrantedEmailService.notifyGranted(any(), anyString(), any(), any()))
         .thenAnswer(i -> i.getArgument(3));
+    when(adminAppointedEmailService.notifyApplicationAdmin(any(), anyString()))
+        .thenReturn(EmailSendingStatus.NOT_REQUIRED);
+    when(adminAppointedEmailService.notifyDelegatedAdmin(any(), anyString(), anyString(), any()))
+        .thenReturn(EmailSendingStatus.NOT_REQUIRED);
 
     // Filtering and naming are tested on their own; here the rows come straight
     // back so these assertions see exactly what CSS reported.
@@ -1307,7 +1314,7 @@ class CssIntegrationServiceTest {
 
       cachedService = new CssIntegrationService(cssApiService, auditWriteService,
           authorizationService, famProperties, accessGrantedEmailService,
-          assignmentVisibilityService, targetOrganizationGuard, forestClientIntegrationService,
+          adminAppointedEmailService, assignmentVisibilityService, targetOrganizationGuard, forestClientIntegrationService,
           apiInstanceEnvResolver, cssNameSnapshot, cache);
 
       givenRoles(role("FOM_REVIEWER", false), role("FOM_SUBMITTER_FOREST_CLIENT-00169257", false));
@@ -2533,6 +2540,44 @@ class CssIntegrationServiceTest {
   }
 
   @Test
+  @DisplayName("welcomes a new delegated administrator, naming the role and what it covers")
+  void appointDelegateSendsTheWelcome() {
+    when(cssApiService.getRoles(FAM_OWN_INTEGRATION, "dev")).thenReturn(List.of());
+    when(cssNameSnapshot.applicationName(INTEGRATION, ENV)).thenReturn(Optional.of("FREP"));
+    when(adminAppointedEmailService.notifyDelegatedAdmin(any(), anyString(), anyString(), any()))
+        .thenReturn(EmailSendingStatus.SENT_TO_EMAIL_SERVICE_SUCCESS);
+
+    List<CssUserRoleAssignmentResult> results = service.appointDelegatedAdmin(INTEGRATION, ENV,
+        new CssDelegatedAdminRequest("AABBCCDDEEFF00112233445566778899", UserType.IDIR,
+            "CHR_FREP_EDITOR", selections("DISTRICT", List.of("DCC", "DKA")),
+            "jane@gov.bc.ca"),
+        requesterWithGuid("SOMEONEELSE"));
+
+    // One message for the request, not one per district: the two delegations are
+    // one appointment to the person receiving it. With no sidecar to read a name
+    // from, the role is named by its code.
+    verify(adminAppointedEmailService).notifyDelegatedAdmin(
+        "jane@gov.bc.ca", "FREP", "CHR_FREP_EDITOR", List.of("DCC", "DKA"));
+    assertThat(results).hasSize(2).allSatisfy(result ->
+        assertThat(result.emailSendingStatus())
+            .isEqualTo(EmailSendingStatus.SENT_TO_EMAIL_SERVICE_SUCCESS));
+  }
+
+  @Test
+  @DisplayName("sends no welcome when CSS refuses the delegation")
+  void appointDelegateRefusedSendsNoWelcome() {
+    when(cssApiService.getRoles(FAM_OWN_INTEGRATION, "dev")).thenReturn(List.of());
+    org.mockito.Mockito.doThrow(new RuntimeException("CSS said no"))
+        .when(cssApiService).assignUserRoles(anyInt(), anyString(), anyString(), any());
+
+    service.appointDelegatedAdmin(INTEGRATION, ENV, appointment(null, List.of()),
+        requesterWithGuid("SOMEONEELSE"));
+
+    verify(adminAppointedEmailService, never())
+        .notifyDelegatedAdmin(any(), any(), any(), any());
+  }
+
+  @Test
   @DisplayName("appoints on FAM's own client for this deployment, naming the application's environment")
   void appointUsesFamsDeploymentEnvironment() {
     /*
@@ -2758,6 +2803,37 @@ class CssIntegrationServiceTest {
     verify(cssApiService).createRole(FAM_OWN_INTEGRATION, "dev", roleName);
     verify(cssApiService).assignUserRoles(
         eq(FAM_OWN_INTEGRATION), eq("dev"), anyString(), eq(List.of(roleName)));
+  }
+
+  @Test
+  @DisplayName("welcomes a new application administrator at the address on the request")
+  void appointAdminSendsTheWelcome() {
+    when(cssApiService.getRoles(FAM_OWN_INTEGRATION, "dev")).thenReturn(List.of());
+    when(cssNameSnapshot.applicationName(INTEGRATION, ENV)).thenReturn(Optional.of("FREP"));
+    when(adminAppointedEmailService.notifyApplicationAdmin("jane@gov.bc.ca", "FREP"))
+        .thenReturn(EmailSendingStatus.SENT_TO_EMAIL_SERVICE_SUCCESS);
+
+    CssUserRoleAssignmentResult result = service.appointApplicationAdmin(INTEGRATION, ENV,
+        new CssAdministratorAppointRequest(
+            "AABBCCDDEEFF00112233445566778899", UserType.IDIR, "jane@gov.bc.ca"),
+        famAdmin("SOMEONEELSE"));
+
+    verify(adminAppointedEmailService).notifyApplicationAdmin("jane@gov.bc.ca", "FREP");
+    // Reported on the result, so the screen can say "appointed, but not emailed".
+    assertThat(result.emailSendingStatus())
+        .isEqualTo(EmailSendingStatus.SENT_TO_EMAIL_SERVICE_SUCCESS);
+  }
+
+  @Test
+  @DisplayName("sends no welcome when CSS refuses the application administrator")
+  void appointAdminRefusedSendsNoWelcome() {
+    when(cssApiService.getRoles(FAM_OWN_INTEGRATION, "dev")).thenReturn(List.of());
+    org.mockito.Mockito.doThrow(new RuntimeException("CSS said no"))
+        .when(cssApiService).assignUserRoles(anyInt(), anyString(), anyString(), any());
+
+    service.appointApplicationAdmin(INTEGRATION, ENV, appointAdmin(), famAdmin("SOMEONEELSE"));
+
+    verify(adminAppointedEmailService, never()).notifyApplicationAdmin(any(), any());
   }
 
   @Test

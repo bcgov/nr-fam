@@ -3,6 +3,7 @@ package ca.bc.gov.nrs.fam.dto;
 import ca.bc.gov.nrs.fam.constants.UserType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
@@ -44,7 +45,24 @@ public record CssDelegatedAdminRequest(
      * pair, exactly as a grant of it would assign every pair - if the two derived
      * the names differently the delegation would authorise nothing.
      */
-    @Valid List<CssScopeSelection> scopes) {
+    @Valid List<CssScopeSelection> scopes,
+
+    /**
+     * Where to send the welcome email, with the delegated administrator's guide
+     * attached. Optional; blank sends nothing. Ignored when withdrawing a
+     * delegation, which shares this request.
+     *
+     * <p>Supplied by the caller for the reason given on
+     * {@link CssUserRoleAssignmentRequest#targetUserEmail()}.
+     */
+    @Email(message = "target_user_email must be a valid email address")
+    String targetUserEmail) {
+
+  /** A request with no address to notify. */
+  public CssDelegatedAdminRequest(
+      String userGuid, UserType userType, String roleName, List<CssScopeSelection> scopes) {
+    this(userGuid, userType, roleName, scopes, null);
+  }
 
   /** Never null, so callers can iterate without a guard. */
   public List<CssScopeSelection> scopes() {

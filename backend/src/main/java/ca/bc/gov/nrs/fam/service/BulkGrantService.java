@@ -336,7 +336,7 @@ public class BulkGrantService {
     try {
       CssUserRoleAssignmentResult result = cssIntegrationService.appointApplicationAdmin(
           integrationId, environment,
-          new CssAdministratorAppointRequest(row.userGuid(), row.userType()),
+          new CssAdministratorAppointRequest(row.userGuid(), row.userType(), row.email()),
           requester);
 
       return result.assigned() ? row : withError(row, result.errorMessage() == null
@@ -365,7 +365,7 @@ public class BulkGrantService {
       List<CssUserRoleAssignmentResult> results = cssIntegrationService.appointDelegatedAdmin(
           integrationId, environment,
           new CssDelegatedAdminRequest(
-              row.userGuid(), row.userType(), row.roleCode(), scopesOf(row)),
+              row.userGuid(), row.userType(), row.roleCode(), scopesOf(row), row.email()),
           requester);
 
       Optional<CssUserRoleAssignmentResult> failure =

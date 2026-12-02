@@ -62,6 +62,9 @@ export const AddApplicationAdmin: FC = () => {
                 {
                     user_guid: selectedUser?.guid ?? "",
                     user_type: domain,
+                    // Where the welcome, with the application administrator's
+                    // guide attached, is sent. None means no email.
+                    target_user_email: selectedUser?.email ?? undefined,
                 }
             ),
         onSuccess: (response) => {

@@ -5,9 +5,15 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import ca.bc.gov.nrs.fam.configuration.FamProperties;
+import jakarta.mail.Multipart;
+import jakarta.mail.Part;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import java.util.List;
+import java.util.Properties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,6 +24,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.boot.autoconfigure.mail.MailProperties;
 import org.springframework.mail.MailSendException;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 
@@ -125,5 +132,86 @@ class EmailServiceTest {
   void leavesReplyToUnset() {
     configured().send(List.of("a@gov.bc.ca"), "Subject", "body");
     assertThat(captureSent().getReplyTo()).isNull();
+  }
+
+  // ------------------------------------------------------------- with attachment
+
+  private static final EmailService.Attachment GUIDE = new EmailService.Attachment(
+      "guide.pdf", "application/pdf", new ByteArrayResource("%PDF-1.7".getBytes()));
+
+  private MimeMessage captureSentMime() {
+    ArgumentCaptor<MimeMessage> captor = ArgumentCaptor.forClass(MimeMessage.class);
+    verify(mailSender).send(captor.capture());
+    return captor.getValue();
+  }
+
+  private void mailSenderBuildsRealMessages() {
+    when(mailSender.createMimeMessage())
+        .thenAnswer(i -> new MimeMessage(Session.getInstance(new Properties())));
+  }
+
+  @Test
+  @DisplayName("sends a multipart message carrying the attachment")
+  void sendsAttachment() throws Exception {
+    mailSenderBuildsRealMessages();
+
+    assertThat(serviceWith("smtp.example.gov.bc.ca", "fam@gov.bc.ca", "team@gov.bc.ca")
+        .send(List.of("a@gov.bc.ca"), "Welcome", "body", GUIDE)).isTrue();
+
+    MimeMessage sent = captureSentMime();
+    sent.saveChanges();
+    assertThat(sent.getSubject()).isEqualTo("Welcome");
+    assertThat(sent.getFrom()[0].toString()).isEqualTo("fam@gov.bc.ca");
+    assertThat(sent.getReplyTo()[0].toString()).isEqualTo("team@gov.bc.ca");
+    assertThat(sent.getAllRecipients()).extracting(Object::toString)
+        .containsExactly("a@gov.bc.ca");
+
+    // Spring nests the parts (mixed -> related -> text), so look for the
+    // attachment anywhere in the tree rather than at a fixed index.
+    Part attachment = findAttachment((Multipart) sent.getContent());
+    assertThat(attachment).isNotNull();
+    assertThat(attachment.getFileName()).isEqualTo("guide.pdf");
+    assertThat(attachment.getContentType()).startsWith("application/pdf");
+  }
+
+  private static Part findAttachment(Multipart multipart) throws Exception {
+    for (int i = 0; i < multipart.getCount(); i++) {
+      Part part = multipart.getBodyPart(i);
+      if (Part.ATTACHMENT.equalsIgnoreCase(part.getDisposition())) {
+        return part;
+      }
+      if (part.getContent() instanceof Multipart nested) {
+        Part found = findAttachment(nested);
+        if (found != null) {
+          return found;
+        }
+      }
+    }
+    return null;
+  }
+
+  @Test
+  @DisplayName("with no attachment, falls back to a plain message")
+  void nullAttachmentSendsPlain() {
+    assertThat(configured().send(List.of("a@gov.bc.ca"), "Subject", "body", null)).isTrue();
+    assertThat(captureSent().getSubject()).isEqualTo("Subject");
+  }
+
+  @Test
+  @DisplayName("sends no attachment when no relay is configured")
+  void attachmentNotSentWithoutAHost() {
+    assertThat(serviceWith("", "fam@gov.bc.ca", null)
+        .send(List.of("a@gov.bc.ca"), "Subject", "body", GUIDE)).isFalse();
+    verify(mailSender, never()).send(any(MimeMessage.class));
+  }
+
+  @Test
+  @DisplayName("a relay failure with an attachment does not propagate either")
+  void attachmentRelayFailureIsSwallowed() {
+    mailSenderBuildsRealMessages();
+    doThrow(new MailSendException("relay down"))
+        .when(mailSender).send(any(MimeMessage.class));
+
+    assertThat(configured().send(List.of("a@gov.bc.ca"), "Subject", "body", GUIDE)).isFalse();
   }
 }

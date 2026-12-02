@@ -2,13 +2,17 @@ package ca.bc.gov.nrs.fam.integration;
 
 import ca.bc.gov.nrs.fam.configuration.FamProperties;
 import jakarta.annotation.PostConstruct;
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.MimeMessage;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.mail.MailProperties;
+import org.springframework.core.io.InputStreamSource;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
 /**
@@ -71,17 +75,8 @@ public class EmailService {
    *     disabled or the relay rejected it. Never throws.
    */
   public boolean send(List<String> to, String subject, String body) {
-    List<String> recipients = to == null ? List.of()
-        : to.stream().filter(EmailService::notBlank).distinct().toList();
-
+    List<String> recipients = sendable(to, subject);
     if (recipients.isEmpty()) {
-      log.debug("No recipients for '{}'; nothing sent.", subject);
-      return false;
-    }
-
-    if (!isConfigured()) {
-      log.info("SMTP is not configured; not sending '{}' to {} recipient(s).",
-          subject, recipients.size());
       return false;
     }
 
@@ -107,6 +102,86 @@ public class EmailService {
           subject, recipients.size(), e.getMessage());
       return false;
     }
+  }
+
+  /**
+   * A file to attach: what the recipient sees it called, its MIME type, and its
+   * bytes. The source is read when the message is built, so a classpath
+   * resource is fine.
+   */
+  public record Attachment(String filename, String contentType, InputStreamSource content) {}
+
+  /**
+   * Send a plain-text message with one file attached.
+   *
+   * <p>A separate method rather than an optional argument to {@link #send}:
+   * a message with no attachment stays a {@link SimpleMailMessage}, which is
+   * the simplest thing a relay can be handed, and only the messages that need a
+   * file pay for a multipart one.
+   *
+   * @return true when the message was handed to the relay; false when sending is
+   *     disabled, the message could not be built, or the relay rejected it.
+   *     Never throws - see the class note.
+   */
+  public boolean send(List<String> to, String subject, String body, Attachment attachment) {
+    if (attachment == null) {
+      return send(to, subject, body);
+    }
+
+    List<String> recipients = sendable(to, subject);
+    if (recipients.isEmpty()) {
+      return false;
+    }
+
+    try {
+      MimeMessage message = mailSender.createMimeMessage();
+      // multipart, so the attachment has somewhere to go; UTF-8 so a name with
+      // an accent in it survives the trip.
+      MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+      helper.setFrom(from());
+      helper.setTo(recipients.toArray(new String[0]));
+      helper.setSubject(subject);
+      helper.setText(body, false);
+
+      String replyTo = famProperties.integration().smtp().replyTo();
+      if (notBlank(replyTo)) {
+        helper.setReplyTo(replyTo);
+      }
+
+      helper.addAttachment(attachment.filename(), attachment.content(),
+          attachment.contentType());
+
+      mailSender.send(message);
+      log.debug("Sent '{}' with {} to {} recipient(s).",
+          subject, attachment.filename(), recipients.size());
+      return true;
+    } catch (MessagingException | MailException e) {
+      // Not rethrown, for the same reason as the plain send.
+      log.warn("Could not send '{}' with {} to {} recipient(s): {}",
+          subject, attachment.filename(), recipients.size(), e.getMessage());
+      return false;
+    }
+  }
+
+  /**
+   * The recipients worth sending to, or empty when nothing should be sent -
+   * either there is nobody to send to or sending is turned off.
+   */
+  private List<String> sendable(List<String> to, String subject) {
+    List<String> recipients = to == null ? List.of()
+        : to.stream().filter(EmailService::notBlank).distinct().toList();
+
+    if (recipients.isEmpty()) {
+      log.debug("No recipients for '{}'; nothing sent.", subject);
+      return List.of();
+    }
+
+    if (!isConfigured()) {
+      log.info("SMTP is not configured; not sending '{}' to {} recipient(s).",
+          subject, recipients.size());
+      return List.of();
+    }
+    return recipients;
   }
 
   private String from() {

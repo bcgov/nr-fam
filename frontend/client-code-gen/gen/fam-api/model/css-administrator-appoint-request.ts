@@ -35,6 +35,12 @@ export interface CssAdministratorAppointRequest {
      * @memberof CssAdministratorAppointRequest
      */
     'user_type': UserType;
+    /**
+     * 
+     * @type {string}
+     * @memberof CssAdministratorAppointRequest
+     */
+    'target_user_email'?: string;
 }
 
 
