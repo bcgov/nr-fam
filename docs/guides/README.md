@@ -26,7 +26,10 @@ running app, and the PDFs are built from both.
 | `screenshots/` | PNGs, captured from the app - not edited by hand |
 
 The built PDFs land in `frontend/public/` and are committed, so serving them
-needs no build step at deploy time.
+needs no build step at deploy time. A second copy of each goes to
+`backend/src/main/resources/guides/`: the backend attaches the matching guide
+to the email welcoming a new application or delegated administrator, and its
+image is built from `backend/` alone, so it cannot read the frontend's copy.
 
 ## Changing the words
 
@@ -42,7 +45,7 @@ screenshots already on disk. It warns about any screenshot a guide asks for and
 has not got, then builds anyway, so a broken image is visible rather than
 blocking.
 
-Commit the Markdown and the rebuilt PDF together.
+Commit the Markdown and both copies of the rebuilt PDF together.
 
 ## Changing the screenshots
 

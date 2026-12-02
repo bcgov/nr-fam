@@ -76,6 +76,9 @@ export const toDelegatedAdminRequests = (
             selection.forestClients,
             selection.regions
         ),
+        // Where the welcome, with the delegated administrator's guide
+        // attached, is sent - one per role. None means no email.
+        target_user_email: user.email ?? undefined,
     }));
 };
 

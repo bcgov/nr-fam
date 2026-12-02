@@ -186,6 +186,8 @@ describe("AddApplicationAdmin", () => {
         expect(createCssApplicationAdmin.mock.calls[0][2]).toMatchObject({
             user_guid: "AAAA1111",
             user_type: "IDIR",
+            // Where the welcome, with the guide attached, goes.
+            target_user_email: "jane.smith@gov.bc.ca",
         });
     });
 

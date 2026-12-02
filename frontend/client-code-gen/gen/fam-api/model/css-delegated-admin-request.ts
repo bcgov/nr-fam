@@ -50,6 +50,12 @@ export interface CssDelegatedAdminRequest {
      * @memberof CssDelegatedAdminRequest
      */
     'scopes'?: Array<CssScopeSelection>;
+    /**
+     * 
+     * @type {string}
+     * @memberof CssDelegatedAdminRequest
+     */
+    'target_user_email'?: string;
 }
 
 

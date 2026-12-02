@@ -1706,6 +1706,10 @@
           },
           "user_type" : {
             "$ref" : "#/components/schemas/UserType"
+          },
+          "target_user_email" : {
+            "type" : "string",
+            "format" : "email"
           }
         },
         "required" : [ "user_guid", "user_type" ]
@@ -1728,6 +1732,10 @@
             "items" : {
               "$ref" : "#/components/schemas/CssScopeSelection"
             }
+          },
+          "target_user_email" : {
+            "type" : "string",
+            "format" : "email"
           }
         },
         "required" : [ "role_name", "user_guid", "user_type" ]

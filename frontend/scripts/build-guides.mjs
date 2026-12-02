@@ -19,13 +19,20 @@
  */
 import { chromium } from "@playwright/test";
 import MarkdownIt from "markdown-it";
-import { access, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const guidesDir = resolve(here, "../../docs/guides");
 const publicDir = resolve(here, "../public");
+/*
+ * The backend attaches each guide to the email welcoming a new administrator
+ * (AdminAppointedEmailService). Its image is built from backend/ alone, so it
+ * cannot read the frontend's copy - each PDF is written to both, and both are
+ * committed together.
+ */
+const backendGuidesDir = resolve(here, "../../backend/src/main/resources/guides");
 
 /**
  * Each guide, and where it is served from.
@@ -124,6 +131,8 @@ const build = async () => {
                 </div>`,
             });
             await writeFile(resolve(publicDir, guide.output), pdf);
+            await mkdir(backendGuidesDir, { recursive: true });
+            await writeFile(resolve(backendGuidesDir, guide.output), pdf);
             await page.close();
             await rm(scratch, { force: true });
             console.log(`Built ${guide.output} (${(pdf.length / 1024).toFixed(0)} KB)`);

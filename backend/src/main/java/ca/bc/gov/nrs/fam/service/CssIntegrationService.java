@@ -117,6 +117,7 @@ public class CssIntegrationService {
   private final AuthorizationService authorizationService;
   private final FamProperties famProperties;
   private final AccessGrantedEmailService accessGrantedEmailService;
+  private final AdminAppointedEmailService adminAppointedEmailService;
   private final AssignmentVisibilityService assignmentVisibilityService;
   private final TargetOrganizationGuard targetOrganizationGuard;
   private final ca.bc.gov.nrs.fam.integration.ForestClientIntegrationService
@@ -1311,6 +1312,19 @@ public class CssIntegrationService {
     log.info("Appointed {} as delegated administrator of {} on integration {} ({}).",
         username, delegations, integrationId, environment);
 
+    /*
+      Welcome them, with the delegated administrator's guide attached - legacy
+      sent this from the same place. One email per request, which is one per
+      role: the screen appoints role by role, and each message says what that
+      role is and what it is limited to.
+    */
+    EmailSendingStatus emailStatus = adminAppointedEmailService.notifyDelegatedAdmin(
+        request.targetUserEmail(),
+        applicationLabel(integrationId, environment),
+        roleDisplayName(integrationId, environment, request.roleName()),
+        request.scopes().stream().flatMap(scope -> scope.values().stream()).toList());
+    results.replaceAll(result -> result.assigned() ? result.withEmailStatus(emailStatus) : result);
+
     auditWriteService.storeCssGranted(
         requester, request.userGuid(), request.userType(),
         integrationId, environment, request.roleName(), results);
@@ -1366,8 +1380,12 @@ public class CssIntegrationService {
     log.info("Appointed {} as application administrator of integration {} ({}).",
         username, integrationId, environment);
 
+    // Welcome them, with the application administrator's guide attached.
+    EmailSendingStatus emailStatus = adminAppointedEmailService.notifyApplicationAdmin(
+        request.targetUserEmail(), applicationLabel(integrationId, environment));
+
     CssUserRoleAssignmentResult result = new CssUserRoleAssignmentResult(
-        roleName, created, true, null, EmailSendingStatus.NOT_REQUIRED);
+        roleName, created, true, null, emailStatus);
 
     auditWriteService.storeCssGranted(
         requester, request.userGuid(), request.userType(),
@@ -2428,6 +2446,28 @@ public class CssIntegrationService {
         .filter(name -> !name.isBlank())
         .orElseGet(() -> "integration %d (%s)".formatted(integrationId,
             environment == null ? "" : environment.toUpperCase(java.util.Locale.ROOT)));
+  }
+
+  /**
+   * What a role is called on screen, for an email: its short name, then its
+   * description, then its code.
+   *
+   * <p>Best effort. The appointment has already been made by the time this is
+   * asked, so a failed read names the role by its code rather than failing
+   * anything.
+   */
+  private String roleDisplayName(int integrationId, String environment, String roleName) {
+    try {
+      List<CssRoleDto> roles = cssApiService.getRoles(integrationId, environment);
+      Map<String, String> names = new HashMap<>(
+          sidecarText(roles, CssRoleNaming::parseDescription));
+      names.putAll(sidecarText(roles, CssRoleNaming::parseLabel));
+      String name = names.get(roleName);
+      return name == null || name.isBlank() ? roleName : name;
+    } catch (RuntimeException e) {
+      log.debug("Could not read role names for the welcome email: {}", e.getMessage());
+      return roleName;
+    }
   }
 
   private static List<String> resolveTargetRoles(CssUserRoleAssignmentRequest request) {

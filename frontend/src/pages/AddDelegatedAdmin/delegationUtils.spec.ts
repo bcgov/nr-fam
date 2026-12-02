@@ -207,6 +207,23 @@ describe("toDelegatedAdminRequests", () => {
         ]);
     });
 
+    it("carries the person's address, so each delegation can welcome them", () => {
+        const withEmail = form([selection(role("PLAIN")), selection(role("OTHER"))]);
+        withEmail.users = [
+            { userId: "JSMITH", guid: "AABB1122", email: "j@gov.bc.ca" } as any,
+        ];
+
+        expect(
+            toDelegatedAdminRequests(withEmail).map((r) => r.target_user_email)
+        ).toEqual(["j@gov.bc.ca", "j@gov.bc.ca"]);
+    });
+
+    it("sends no address when the directory gave none", () => {
+        const requests = toDelegatedAdminRequests(form([selection(role("PLAIN"))]));
+
+        expect(requests[0].target_user_email).toBeUndefined();
+    });
+
     it("sends no scope for a role that takes none", () => {
         const requests = toDelegatedAdminRequests(form([selection(role("PLAIN"))]));
 
