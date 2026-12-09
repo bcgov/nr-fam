@@ -201,6 +201,32 @@ class PermissionAuditServiceTest {
   }
 
   @Test
+  @DisplayName("an older administrator appointment reads as one, though it was written as End User")
+  void correctsTheTypeOfAnOlderAdminRow() {
+    trailHas("""
+        {"permission_type":"End User","roles":[{"role":"APP_ADMIN_6538_PROD"}]}""");
+    cssHas();
+
+    assertThat(history().get(0).privilegeDetails().permissionType())
+        .isEqualTo(ca.bc.gov.nrs.fam.constants.PrivilegeDetailsPermissionType.APPLICATION_ADMIN);
+  }
+
+  @Test
+  @DisplayName("an ordinary grant and a recorded delegation keep their type")
+  void keepsRecordedTypes() {
+    trailHas("""
+        {"permission_type":"Delegated Admin","roles":[{"role":"FOM_SUBMITTER"}]}""");
+    cssHas();
+    assertThat(history().get(0).privilegeDetails().permissionType())
+        .isEqualTo(ca.bc.gov.nrs.fam.constants.PrivilegeDetailsPermissionType.DELEGATED_ADMIN);
+
+    trailHas("""
+        {"permission_type":"End User","roles":[{"role":"FOM_SUBMITTER"}]}""");
+    assertThat(history().get(0).privilegeDetails().permissionType())
+        .isEqualTo(ca.bc.gov.nrs.fam.constants.PrivilegeDetailsPermissionType.END_USER);
+  }
+
+  @Test
   @DisplayName("leaves an application's own unnamed role as its code")
   void leavesAnUnnamedApplicationRoleAlone() {
     // One added directly in the CSS console, with no sidecar. The code is the

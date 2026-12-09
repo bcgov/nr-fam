@@ -2358,6 +2358,37 @@ class CssIntegrationServiceTest {
   }
 
   @Test
+  @DisplayName("reads the delegation rosters side by side, not one after another")
+  void delegationRostersAreReadConcurrently() throws Exception {
+    /*
+        The tab was much slower than the users tab: one CSS round trip per
+        delegation, strictly in turn. Each read below waits until a second is
+        in flight at the same time, so a sequential read would never finish.
+    */
+    when(cssApiService.getRoles(FAM_OWN_INTEGRATION, "dev")).thenReturn(List.of(
+        role("DELEGATED_ADMIN_" + INTEGRATION + "_DEV__ROLE_A", false),
+        role("DELEGATED_ADMIN_" + INTEGRATION + "_DEV__ROLE_B", false)));
+    java.util.concurrent.CountDownLatch bothInFlight =
+        new java.util.concurrent.CountDownLatch(2);
+    when(cssApiService.getUsersWithRole(anyInt(), anyString(), anyString()))
+        .thenAnswer(call -> {
+          bothInFlight.countDown();
+          if (!bothInFlight.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw new AssertionError("delegation rosters were read one at a time");
+          }
+          String role = call.getArgument(2);
+          return List.of(new CssApiService.CssUserDto(
+              role.endsWith("ROLE_A") ? "a@azureidir" : "b@azureidir",
+              "First", "Last", "x@gov.bc.ca", null));
+        });
+
+    assertThat(service.getAdministrators(INTEGRATION, ENV, AdminRoleAuthGroup.DELEGATED_ADMIN))
+        .extracting(row -> row.delegatedRoleName())
+        // In role order, however the reads happened to finish.
+        .containsExactly("ROLE_A", "ROLE_B");
+  }
+
+  @Test
   @DisplayName("refuses the FAM_ADMIN tier, which belongs to no single application")
   void famAdminTierIsRefused() {
     assertThatThrownBy(() -> service.getAdministrators(

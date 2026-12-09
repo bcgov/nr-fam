@@ -1979,7 +1979,7 @@
       },
       "PrivilegeDetailsPermissionType" : {
         "type" : "string",
-        "enum" : [ "End User", "Delegated Admin", "Application Admin", "Role Definition" ]
+        "enum" : [ "End User", "Delegated Admin", "Application Admin", "DevOps Admin", "Role Definition" ]
       },
       "PrivilegeDetailsRoleDto" : {
         "properties" : {
