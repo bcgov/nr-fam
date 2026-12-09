@@ -13,7 +13,11 @@ import type {
     PrivilegeDetailsScopeDto,
     UserType,
 } from "fam-api";
-import { PrivilegeDetailsScopeType } from "fam-api";
+import {
+    PrivilegeChangeType,
+    PrivilegeDetailsPermissionType,
+    PrivilegeDetailsScopeType,
+} from "fam-api";
 import { useMemo, type FC } from "react";
 import { Chip } from "@/components/Chip";
 import { TableSkeleton } from "@/components/TableSkeleton";
@@ -57,6 +61,36 @@ const performer = (row: PermissionAuditHistoryDto): string => {
         .filter(Boolean)
         .join(" ");
     return name ? `${name} (${details.username})` : (details.username ?? PLACE_HOLDER);
+};
+
+/** What each kind of administrator is called in the Activity column. */
+const ADMIN_KIND: Partial<Record<PrivilegeDetailsPermissionType, string>> = {
+    [PrivilegeDetailsPermissionType.DelegatedAdmin]: "Delegated admin",
+    [PrivilegeDetailsPermissionType.ApplicationAdmin]: "Application admin",
+    [PrivilegeDetailsPermissionType.DevOpsAdmin]: "DevOps admin",
+};
+
+/**
+ * What happened, saying so when it was an administrator appointment.
+ *
+ * <p>Every change used to read "Role added". A delegation is recorded under the
+ * role it lets somebody grant, so being made a delegated admin for Submitter
+ * read exactly like being given Submitter.
+ *
+ * <p>Delegation rows written before the backend recorded the kind cannot be
+ * told apart and still read "Role added".
+ */
+export const activityLabel = (row: PermissionAuditHistoryDto): string => {
+    const kind = ADMIN_KIND[row.privilege_details?.permission_type];
+    if (kind) {
+        if (row.privilege_change_type_code === PrivilegeChangeType.Grant) {
+            return `${kind} added`;
+        }
+        if (row.privilege_change_type_code === PrivilegeChangeType.Revoke) {
+            return `${kind} removed`;
+        }
+    }
+    return row.privilege_change_type_description;
 };
 
 /**
@@ -223,7 +257,7 @@ export const UserPermissionHistoryTable: FC<Props> = ({
                                         {utcToLocalDateTime(row.change_date)}
                                     </TableCell>
                                     <TableCell className="privilege-type-description-col">
-                                        {row.privilege_change_type_description}
+                                        {activityLabel(row)}
                                     </TableCell>
                                     <TableCell>
                                         {roleLines(row, namesByCode).map((line) => (

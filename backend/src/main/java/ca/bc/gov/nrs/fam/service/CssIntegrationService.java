@@ -55,6 +55,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -1819,6 +1820,37 @@ public class CssIntegrationService {
               + "cannot be read. Set CSS_OWN_INTEGRATION_ID.");
     }
 
+    /*
+        Everything below is a read of CSS or the forest client API, and most of
+        it is independent. It used to run strictly in turn - the labels, then the
+        organisation names, then one membership read per delegation role - so a
+        delegated-admin tab cost one CSS round trip per delegation, end to end,
+        and was far slower than the users tab beside it. The labels are now read
+        while the roster is, and the membership reads go out a few at a time the
+        same way the users tab's do.
+    */
+    try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      return readAdministrators(executor, ownIntegrationId, integrationId, environment, tier);
+    }
+  }
+
+  private List<CssAdministratorRowDto> readAdministrators(
+      ExecutorService executor, int ownIntegrationId,
+      int integrationId, String environment, AdminRoleAuthGroup tier) {
+
+    // What each delegated role is called, as opposed to what it is coded.
+    //
+    // Read from the APPLICATION's integration, not FAM's own: the delegation
+    // roles live on FAM's, but the label is held in a sidecar beside the role
+    // it names, which is the application's. Fetched once, and only for the tier
+    // that has a role to name - an application administrator is delegated none.
+    // Started first: it needs nothing else here, and it is a whole role list.
+    Future<Map<String, String>> displayNamesRead = executor.submit(() ->
+        tier == AdminRoleAuthGroup.DELEGATED_ADMIN
+            ? sidecarText(cssApiService.getRoles(integrationId, environment),
+                CssRoleNaming::parseLabel)
+            : Map.<String, String>of());
+
     // The two tiers are shaped differently. An application administrator holds
     // one role; a delegated administrator holds one role PER DELEGATION, so the
     // roster is the union of everyone holding any delegation for this
@@ -1833,17 +1865,6 @@ public class CssIntegrationService {
           "FAM administrators are not specific to an application.");
     };
 
-    // What each delegated role is called, as opposed to what it is coded.
-    //
-    // Read from the APPLICATION's integration, not FAM's own: the delegation
-    // roles live on FAM's, but the label is held in a sidecar beside the role
-    // it names, which is the application's. Fetched once, and only for the tier
-    // that has a role to name - an application administrator is delegated none.
-    Map<String, String> displayNames = tier == AdminRoleAuthGroup.DELEGATED_ADMIN
-        ? sidecarText(cssApiService.getRoles(integrationId, environment),
-            CssRoleNaming::parseLabel)
-        : Map.of();
-
     // Absent for an application administrator, who is not delegated any single
     // role - they administer everything the application defines. Split once per
     // role rather than per holder: it depends only on the role.
@@ -1854,15 +1875,24 @@ public class CssIntegrationService {
           .ifPresent(parsed -> delegations.put(roleName, parsed));
     }
 
-    // Every organisation the roster names, in one lookup for the whole tab.
-    Map<String, String> clientNames = resolveClientNames(delegations.values(), environment);
+    // Every organisation the roster names, in one lookup for the whole tab -
+    // alongside the membership reads rather than before them. Best effort
+    // already, so it cannot fail the listing.
+    Future<Map<String, String>> clientNamesRead = executor.submit(() ->
+        resolveClientNames(delegations.values(), environment));
+
+    String ownEnvironment = ownEnvironment();
+    Map<String, List<CssApiService.CssUserDto>> holders = readConcurrently(
+        roleNames, roleName -> holdersOf(ownIntegrationId, ownEnvironment, roleName));
+
+    Map<String, String> displayNames = await(displayNamesRead);
+    Map<String, String> clientNames = await(clientNamesRead);
 
     List<CssAdministratorRowDto> rows = new ArrayList<>();
     for (String roleName : roleNames) {
       CssRoleNaming.ScopedRoleName delegation = delegations.get(roleName);
 
-      for (CssApiService.CssUserDto user
-          : holdersOf(ownIntegrationId, ownEnvironment(), roleName)) {
+      for (CssApiService.CssUserDto user : holders.getOrDefault(roleName, List.of())) {
 
         rows.add(new CssAdministratorRowDto(
             user.displayUsername(),
@@ -2607,6 +2637,28 @@ public class CssIntegrationService {
   private Map<String, List<CssApiService.CssUserDto>> readUsersByRole(
       int integrationId, String environment, Collection<String> roleNames) {
 
+    return readConcurrently(roleNames, roleName -> {
+      long started = roleMembershipCache.beginRead();
+      List<CssApiService.CssUserDto> users =
+          cssApiService.getUsersWithRole(integrationId, environment, roleName);
+      roleMembershipCache.store(integrationId, environment, roleName, users, started);
+      return users;
+    });
+  }
+
+  /**
+   * One membership read per role, {@link #ROLE_READ_CONCURRENCY} at a time.
+   *
+   * <p>Shared by the users listing and the administrator rosters so the bound
+   * and the all-or-nothing failure rule cannot drift between them. The first
+   * failure stops the reads that have not started and is rethrown as raised.
+   *
+   * @return every requested role, in the order given, mapped to its holders
+   */
+  private Map<String, List<CssApiService.CssUserDto>> readConcurrently(
+      Collection<String> roleNames,
+      Function<String, List<CssApiService.CssUserDto>> reader) {
+
     Map<String, List<CssApiService.CssUserDto>> holders = new LinkedHashMap<>();
     if (roleNames.isEmpty()) {
       return holders;
@@ -2620,11 +2672,7 @@ public class CssIntegrationService {
         pending.put(roleName, executor.submit(() -> {
           permits.acquire();
           try {
-            long started = roleMembershipCache.beginRead();
-            List<CssApiService.CssUserDto> users =
-                cssApiService.getUsersWithRole(integrationId, environment, roleName);
-            roleMembershipCache.store(integrationId, environment, roleName, users, started);
-            return users;
+            return reader.apply(roleName);
           } finally {
             permits.release();
           }
@@ -2648,6 +2696,21 @@ public class CssIntegrationService {
       }
     }
     return holders;
+  }
+
+  /** A side read's answer, its failure rethrown as it was raised. */
+  private static <T> T await(Future<T> read) {
+    try {
+      return read.get();
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof RuntimeException cause) {
+        throw cause;
+      }
+      throw new IllegalStateException("A listing read failed.", e.getCause());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while reading a listing.", e);
+    }
   }
 
   public List<CssUserRoleRowDto> getUserRoleAssignments(

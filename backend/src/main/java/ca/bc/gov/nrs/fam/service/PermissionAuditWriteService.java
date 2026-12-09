@@ -3,6 +3,7 @@ package ca.bc.gov.nrs.fam.service;
 import ca.bc.gov.nrs.fam.security.AuditUser;
 import ca.bc.gov.nrs.fam.constants.ErrorCode;
 import ca.bc.gov.nrs.fam.constants.PrivilegeChangeType;
+import ca.bc.gov.nrs.fam.constants.FamAdminRole;
 import ca.bc.gov.nrs.fam.constants.PrivilegeDetailsPermissionType;
 import ca.bc.gov.nrs.fam.constants.PrivilegeDetailsScopeType;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleAssignmentResult;
@@ -430,8 +431,43 @@ public class PermissionAuditWriteService {
         ? new PrivilegeDetailsRoleDto(roleName, null, null, displayName)
         : new PrivilegeDetailsRoleDto(roleName, scopes, null, displayName);
 
-    return new PrivilegeDetailsDto(
-        PrivilegeDetailsPermissionType.END_USER, List.of(roleDetails));
+    return new PrivilegeDetailsDto(permissionTypeOf(assigned), List.of(roleDetails));
+  }
+
+  /**
+   * What kind of access a change was, read from the roles it actually touched.
+   *
+   * <p>Every row used to say {@code END_USER}. A delegation is recorded under
+   * the role it lets somebody grant - {@code CHR_FREP_EDITOR}, not the
+   * {@code DELEGATED_ADMIN_...} role assigned - so in the history it read
+   * exactly like being given that role, and nothing said the person had been
+   * made an administrator of it.
+   *
+   * <p>Derived rather than passed in, so every path that appoints an
+   * administrator - one at a time, or by bulk upload - is labelled without each
+   * having to remember to say so.
+   */
+  static PrivilegeDetailsPermissionType permissionTypeOf(
+      List<CssUserRoleAssignmentResult> assigned) {
+    return assigned.stream()
+        .map(result -> FamAdminRole.tierOf(result.roleName()).orElse(null))
+        .filter(java.util.Objects::nonNull)
+        .findFirst()
+        .map(PermissionAuditWriteService::permissionTypeOf)
+        .orElse(PrivilegeDetailsPermissionType.END_USER);
+  }
+
+  /** The audit's name for an administrative tier. */
+  public static PrivilegeDetailsPermissionType permissionTypeOf(
+      ca.bc.gov.nrs.fam.constants.AdminRoleAuthGroup tier) {
+    return switch (tier) {
+      case DELEGATED_ADMIN -> PrivilegeDetailsPermissionType.DELEGATED_ADMIN;
+      case APP_ADMIN -> PrivilegeDetailsPermissionType.APPLICATION_ADMIN;
+      case DEVOPS_ADMIN -> PrivilegeDetailsPermissionType.DEVOPS_ADMIN;
+      // Not an application's administrator at all, and not appointed through
+      // any path that writes this trail; recorded as it always was.
+      case FAM_ADMIN -> PrivilegeDetailsPermissionType.END_USER;
+    };
   }
 
   /**

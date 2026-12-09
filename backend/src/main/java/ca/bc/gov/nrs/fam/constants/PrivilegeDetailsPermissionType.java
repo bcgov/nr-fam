@@ -10,6 +10,9 @@ public enum PrivilegeDetailsPermissionType {
   DELEGATED_ADMIN("Delegated Admin"),
   APPLICATION_ADMIN("Application Admin"),
 
+  /** An appointment to {@code DEVOPS_ADMIN_<id>_<ENV>}; a FAM addition with no upstream equivalent. */
+  DEVOPS_ADMIN("DevOps Admin"),
+
   /**
    * Not a permission somebody holds, but the definition of one - see
    * {@link PrivilegeChangeType#CREATE_ROLE}.

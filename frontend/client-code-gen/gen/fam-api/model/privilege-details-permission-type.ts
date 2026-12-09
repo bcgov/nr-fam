@@ -24,6 +24,7 @@ export const PrivilegeDetailsPermissionType = {
     EndUser: 'End User',
     DelegatedAdmin: 'Delegated Admin',
     ApplicationAdmin: 'Application Admin',
+    DevOpsAdmin: 'DevOps Admin',
     RoleDefinition: 'Role Definition'
 } as const;
 

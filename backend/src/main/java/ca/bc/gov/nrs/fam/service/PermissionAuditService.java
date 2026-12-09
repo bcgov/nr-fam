@@ -8,6 +8,7 @@ import java.util.UUID;
 import ca.bc.gov.nrs.fam.constants.ErrorCode;
 import ca.bc.gov.nrs.fam.constants.FamAdminRole;
 import ca.bc.gov.nrs.fam.constants.PrivilegeChangeType;
+import ca.bc.gov.nrs.fam.constants.PrivilegeDetailsPermissionType;
 import ca.bc.gov.nrs.fam.constants.UserType;
 import ca.bc.gov.nrs.fam.dto.PermissionAuditHistoryDto;
 import ca.bc.gov.nrs.fam.dto.PermissionAuditUserDto;
@@ -225,7 +226,7 @@ public class PermissionAuditService {
       return details;
     }
     return new PrivilegeDetailsDto(
-        details.permissionType(),
+        permissionTypeOf(details),
         details.roles().stream()
             .map(role -> new PrivilegeDetailsRoleDto(
                 role.role(),
@@ -233,6 +234,28 @@ public class PermissionAuditService {
                 role.roleAssignmentExpiryDate(),
                 nameFor(role, displayNames)))
             .toList());
+  }
+
+  /**
+   * The kind of access a row records, corrected for rows written before FAM
+   * recorded it.
+   *
+   * <p>Until then every row said {@code END_USER}. An application or DevOps
+   * administrator appointment still shows what it was, because its role code
+   * does - {@code APP_ADMIN_6538_PROD}. A delegation does not: it was recorded
+   * under the role it lets somebody grant, so an old delegation row cannot be
+   * told from an ordinary grant and is left as it was written.
+   */
+  private static PrivilegeDetailsPermissionType permissionTypeOf(PrivilegeDetailsDto details) {
+    if (details.permissionType() != PrivilegeDetailsPermissionType.END_USER) {
+      return details.permissionType();
+    }
+    return details.roles().stream()
+        .map(role -> FamAdminRole.tierOf(role.role()).orElse(null))
+        .filter(java.util.Objects::nonNull)
+        .findFirst()
+        .map(PermissionAuditWriteService::permissionTypeOf)
+        .orElse(PrivilegeDetailsPermissionType.END_USER);
   }
 
   /**

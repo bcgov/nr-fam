@@ -14,6 +14,7 @@ import ca.bc.gov.nrs.fam.dto.ScopeDto;
 import ca.bc.gov.nrs.fam.constants.AdminRoleAuthGroup;
 import ca.bc.gov.nrs.fam.dto.CssAdministratorRowDto;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleRowDto;
+import ca.bc.gov.nrs.fam.dto.UserLookupBceidUserDto;
 import ca.bc.gov.nrs.fam.dto.UserLookupIdirUserDto;
 import ca.bc.gov.nrs.fam.exception.UpstreamException;
 import ca.bc.gov.nrs.fam.integration.UserLookupClient;
@@ -194,14 +195,42 @@ class AssignmentRowEnrichmentServiceTest {
   }
 
   @Test
-  @DisplayName("does not resolve BCeID rows")
-  void skipsBceidRows() {
+  @DisplayName("names a Business BCeID user who has never signed in")
+  void namesUnsignedInBceidUser() {
     CssUserRoleRowDto bceid = new CssUserRoleRowDto(
         "abc@bceidbusiness", "ABC", "BCEID", null, null, null, "R", null, List.of(), null);
+    when(userLookupClient.getBusinessBceid(
+        any(), eq(UserLookupClient.SearchBy.USER_GUID), eq("ABC")))
+        .thenReturn(Optional.of(new UserLookupBceidUserDto(
+            true, "BSMITH1", "ABC", "BIZ", "Acme Ltd.", "Bob", "Smith", "bob@acme.example")));
 
-    service.withResolvedNames(DirectoryEnv.TEST, List.of(bceid));
-
+    assertThat(service.withResolvedNames(DirectoryEnv.TEST, List.of(bceid)))
+        .singleElement()
+        .satisfies(row -> {
+          assertThat(row.username()).isEqualTo("BSMITH1");
+          assertThat(row.firstName()).isEqualTo("Bob");
+          assertThat(row.email()).isEqualTo("bob@acme.example");
+          assertThat(row.roleName()).isEqualTo("R");
+        });
     verify(userLookupClient, never()).getIdirDetailByGuid(any(), anyString());
+  }
+
+  @Test
+  @DisplayName("an IDIR user and a BCeID user with the same GUID are cached apart")
+  void cachesPerDomain() {
+    directoryKnows(GUID, "JSMITH", "Jane", "Smith");
+    when(userLookupClient.getBusinessBceid(any(), any(), eq(GUID)))
+        .thenReturn(Optional.of(new UserLookupBceidUserDto(
+            true, "BSMITH1", GUID, "BIZ", "Acme Ltd.", "Bob", "Smith", "bob@acme.example")));
+    CssUserRoleRowDto bceid = new CssUserRoleRowDto(
+        GUID.toLowerCase() + "@bceidbusiness", GUID, "BCEID", null, null, null, "R", null,
+        List.of(), null);
+
+    service.withResolvedNames(DirectoryEnv.TEST, List.of(unnamed(GUID, "R")));
+
+    assertThat(service.withResolvedNames(DirectoryEnv.TEST, List.of(bceid)))
+        .extracting(CssUserRoleRowDto::username)
+        .containsExactly("BSMITH1");
   }
 
   @Test
@@ -355,6 +384,57 @@ class AssignmentRowEnrichmentServiceTest {
       assertThat(service.withResolvedAdminNames(DirectoryEnv.TEST, List.of(named)))
           .containsExactly(named);
       verify(userLookupClient, never()).getIdirDetailByGuid(any(), any());
+    }
+
+    /** A Business BCeID delegated administrator appointed before signing in. */
+    private CssAdministratorRowDto unnamedBceidAdmin(String guid) {
+      return new CssAdministratorRowDto(
+          guid.toLowerCase() + "@bceidbusiness", guid, "BCEID", null, null, null,
+          AdminRoleAuthGroup.DELEGATED_ADMIN, "DELEGATED_ADMIN_6538_PROD__EDITOR",
+          "EDITOR", "Submitter", List.of());
+    }
+
+    @Test
+    @DisplayName("names a Business BCeID administrator CSS could only identify by GUID")
+    void namesAnUnnamedBceidAdministrator() {
+      /*
+          Production: an external delegated administrator appointed before they
+          had signed in showed as `<guid>@bceidbusiness` with no name or email,
+          because only IDIR rows were ever looked up.
+      */
+      when(userLookupClient.getBusinessBceid(
+          any(), eq(UserLookupClient.SearchBy.USER_GUID), eq(GUID)))
+          .thenReturn(Optional.of(new UserLookupBceidUserDto(
+              true, "JDoe1", GUID, "BIZGUID", "EXAMPLE FORESTRY LTD.",
+              "Jordan", "Doe", "jdoe@example.com")));
+
+      assertThat(service.withResolvedAdminNames(
+          DirectoryEnv.PROD, List.of(unnamedBceidAdmin(GUID))))
+          .singleElement()
+          .satisfies(row -> {
+            assertThat(row.username()).isEqualTo("JDoe1");
+            assertThat(row.firstName()).isEqualTo("Jordan");
+            assertThat(row.lastName()).isEqualTo("Doe");
+            assertThat(row.email()).isEqualTo("jdoe@example.com");
+            assertThat(row.domain()).isEqualTo("BCEID");
+            assertThat(row.delegatedRoleName()).isEqualTo("EDITOR");
+          });
+      verify(userLookupClient, never()).getIdirDetailByGuid(any(), any());
+    }
+
+    @Test
+    @DisplayName("a BCeID directory outage still names the IDIR administrators")
+    void bceidOutageKeepsIdirNames() {
+      String bceidGuid = "FFFF0000FFFF0000FFFF0000FFFF0000";
+      directoryKnows(GUID, "JSMITH", "Jane", "Smith");
+      when(userLookupClient.getBusinessBceid(any(), any(), any()))
+          .thenThrow(new RuntimeException("bceid unreachable"));
+
+      List<CssAdministratorRowDto> rows = service.withResolvedAdminNames(
+          DirectoryEnv.TEST, List.of(unnamedAdmin(GUID), unnamedBceidAdmin(bceidGuid)));
+
+      assertThat(rows).extracting(CssAdministratorRowDto::username)
+          .containsExactly("JSMITH", bceidGuid.toLowerCase() + "@bceidbusiness");
     }
 
     @Test

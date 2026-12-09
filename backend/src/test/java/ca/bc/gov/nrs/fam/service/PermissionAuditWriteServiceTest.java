@@ -230,6 +230,59 @@ class PermissionAuditWriteServiceTest {
   }
 
   @Test
+  @DisplayName("an ordinary grant is recorded as end-user access")
+  void ordinaryGrantIsEndUser() {
+    when(entityManager.getReference(any(), any())).thenReturn(new FamPrivilegeChangeType());
+
+    service.storeCssGranted(requester, TARGET_GUID, UserType.IDIR, 1, "prod",
+        "FOM_SUBMITTER", List.of(assigned("FOM_SUBMITTER_FOREST_CLIENT-00001234")));
+
+    assertThat(captureSaved().getPrivilegeDetails()).contains("\"permission_type\":\"End User\"");
+  }
+
+  @Test
+  @DisplayName("a delegation is recorded as delegated admin, not as the role it delegates")
+  void delegationIsRecordedAsDelegatedAdmin() {
+    /*
+        The bug: the row named the role the person may grant, and said End User,
+        so the history read as though they had simply been given that role.
+    */
+    when(entityManager.getReference(any(), any())).thenReturn(new FamPrivilegeChangeType());
+
+    service.storeCssGranted(requester, TARGET_GUID, UserType.BCEID, 1, "prod",
+        "FOM_SUBMITTER",
+        List.of(assigned("DELEGATED_ADMIN_1_PROD__FOM_SUBMITTER_FOREST_CLIENT-00001234")));
+
+    String details = captureSaved().getPrivilegeDetails();
+    assertThat(details).contains("\"permission_type\":\"Delegated Admin\"");
+    // Still named by the role delegated, with its scope.
+    assertThat(details).contains("\"role\":\"FOM_SUBMITTER\"").contains("00001234");
+  }
+
+  @Test
+  @DisplayName("withdrawing a delegation is recorded as delegated admin too")
+  void delegationRevocationIsRecordedAsDelegatedAdmin() {
+    when(entityManager.getReference(any(), any())).thenReturn(new FamPrivilegeChangeType());
+
+    service.storeCssRevoked(requester, TARGET_GUID, UserType.BCEID, 1, "prod",
+        "FOM_SUBMITTER", List.of("DELEGATED_ADMIN_1_PROD__FOM_SUBMITTER"));
+
+    assertThat(captureSaved().getPrivilegeDetails())
+        .contains("\"permission_type\":\"Delegated Admin\"");
+  }
+
+  @Test
+  @DisplayName("application and DevOps administrator appointments say which they are")
+  void adminAppointmentsAreLabelled() {
+    assertThat(PermissionAuditWriteService.permissionTypeOf(
+        List.of(assigned("APP_ADMIN_1_PROD"))))
+        .isEqualTo(PrivilegeDetailsPermissionType.APPLICATION_ADMIN);
+    assertThat(PermissionAuditWriteService.permissionTypeOf(
+        List.of(assigned("DEVOPS_ADMIN_1_PROD"))))
+        .isEqualTo(PrivilegeDetailsPermissionType.DEVOPS_ADMIN);
+  }
+
+  @Test
   @DisplayName("stores the granter's comment on the grant row, trimmed")
   void storesTheGrantComment() {
     service.storeCssGranted(requester, TARGET_GUID, UserType.IDIR, 54321, "dev",

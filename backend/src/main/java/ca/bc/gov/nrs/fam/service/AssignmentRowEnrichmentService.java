@@ -3,6 +3,7 @@ package ca.bc.gov.nrs.fam.service;
 import ca.bc.gov.nrs.fam.dto.CssAdministratorRowDto;
 import ca.bc.gov.nrs.fam.dto.CssRoleNaming;
 import ca.bc.gov.nrs.fam.dto.CssUserRoleRowDto;
+import ca.bc.gov.nrs.fam.dto.UserLookupBceidUserDto;
 import ca.bc.gov.nrs.fam.dto.UserLookupIdirUserDto;
 import ca.bc.gov.nrs.fam.constants.DirectoryEnv;
 import ca.bc.gov.nrs.fam.integration.UserLookupClient;
@@ -33,7 +34,8 @@ import org.springframework.stereotype.Service;
  * {@code <guid>@azureidir}, and the permissions table would show a raw GUID with
  * empty name and email columns.
  *
- * <p>The directory can answer that, given a GUID. So only the rows CSS could not
+ * <p>The directory can answer that, given a GUID - for IDIR and Business BCeID
+ * alike. So only the rows CSS could not
  * name are looked up, deduplicated by GUID. That was a handful until bulk upload,
  * which grants dozens of people at once who have never signed in.
  *
@@ -97,11 +99,12 @@ public class AssignmentRowEnrichmentService {
   private static final int RESOLVED_SWEEP_THRESHOLD = 5_000;
 
   private static final String IDIR_DOMAIN = "IDIR";
+  private static final String BCEID_DOMAIN = "BCEID";
 
   private final UserLookupClient userLookupClient;
 
   /**
-   * Names already resolved, by directory and GUID.
+   * Names already resolved, by directory, domain and GUID.
    *
    * <p>Without it, lifting the cap would make every visit to a large
    * application's users tab fan out to the directory again for the same people.
@@ -110,7 +113,18 @@ public class AssignmentRowEnrichmentService {
    */
   private final Map<String, Cached> resolvedByGuid = new ConcurrentHashMap<>();
 
-  private record Cached(UserLookupIdirUserDto user, Instant readAt) {
+  /** What a row needs from the directory, whichever directory answered. */
+  private record Person(String userId, String firstName, String lastName, String email) {
+    static Person of(UserLookupIdirUserDto user) {
+      return new Person(user.userId(), user.firstName(), user.lastName(), user.email());
+    }
+
+    static Person of(UserLookupBceidUserDto user) {
+      return new Person(user.userId(), user.firstName(), user.lastName(), user.email());
+    }
+  }
+
+  private record Cached(Person user, Instant readAt) {
     boolean isFresh(Instant now) {
       return readAt.plus(RESOLVED_TTL).isAfter(now);
     }
@@ -129,21 +143,26 @@ public class AssignmentRowEnrichmentService {
       return rows;
     }
 
-    Set<String> unresolved = new LinkedHashSet<>();
+    Set<String> unresolvedIdir = new LinkedHashSet<>();
+    Set<String> unresolvedBceid = new LinkedHashSet<>();
     for (CssUserRoleRowDto row : rows) {
-      guidNeedingLookup(row).ifPresent(unresolved::add);
+      guidNeedingLookup(row).ifPresent(
+          (IDIR_DOMAIN.equals(row.domain()) ? unresolvedIdir : unresolvedBceid)::add);
     }
 
-    if (unresolved.isEmpty()) {
+    if (unresolvedIdir.isEmpty() && unresolvedBceid.isEmpty()) {
       return rows;
     }
 
-    Map<String, UserLookupIdirUserDto> resolved = lookUp(directory, unresolved);
-    if (resolved.isEmpty()) {
+    Map<String, Person> idir = lookUp(directory, IDIR_DOMAIN, unresolvedIdir);
+    Map<String, Person> bceid = lookUp(directory, BCEID_DOMAIN, unresolvedBceid);
+    if (idir.isEmpty() && bceid.isEmpty()) {
       return rows;
     }
 
-    return rows.stream().map(row -> apply(row, resolved)).toList();
+    return rows.stream()
+        .map(row -> apply(row, IDIR_DOMAIN.equals(row.domain()) ? idir : bceid))
+        .toList();
   }
 
   /**
@@ -158,6 +177,13 @@ public class AssignmentRowEnrichmentService {
    * <p>Separate method rather than a shared row interface: the two DTOs are
    * records with different shapes and no common ancestor, and inventing one to
    * share six lines of mapping would be the more expensive change.
+   *
+   * <p><b>Business BCeID administrators are named here too</b>, as on the users
+   * listing. A delegated administrator is very often an external person
+   * appointed before they have ever signed into FAM, and the roster showed them
+   * as {@code <guid>@bceidbusiness} with empty name and email. The organisation
+   * rule has nothing to say here: only application administrators and above read
+   * this roster, and they are already entitled to every row on it.
    */
   public List<CssAdministratorRowDto> withResolvedAdminNames(
       DirectoryEnv directory, List<CssAdministratorRowDto> rows) {
@@ -166,21 +192,28 @@ public class AssignmentRowEnrichmentService {
       return rows;
     }
 
-    Set<String> unresolved = new LinkedHashSet<>();
+    Set<String> unresolvedIdir = new LinkedHashSet<>();
+    Set<String> unresolvedBceid = new LinkedHashSet<>();
     for (CssAdministratorRowDto row : rows) {
-      adminGuidNeedingLookup(row).ifPresent(unresolved::add);
+      adminGuidNeedingLookup(row).ifPresent(
+          (IDIR_DOMAIN.equals(row.domain()) ? unresolvedIdir : unresolvedBceid)::add);
     }
 
-    if (unresolved.isEmpty()) {
+    if (unresolvedIdir.isEmpty() && unresolvedBceid.isEmpty()) {
       return rows;
     }
 
-    Map<String, UserLookupIdirUserDto> resolved = lookUp(directory, unresolved);
-    if (resolved.isEmpty()) {
+    // Looked up separately so an outage of one directory's endpoint does not
+    // cost the other's names.
+    Map<String, Person> idir = lookUp(directory, IDIR_DOMAIN, unresolvedIdir);
+    Map<String, Person> bceid = lookUp(directory, BCEID_DOMAIN, unresolvedBceid);
+    if (idir.isEmpty() && bceid.isEmpty()) {
       return rows;
     }
 
-    return rows.stream().map(row -> applyToAdmin(row, resolved)).toList();
+    return rows.stream()
+        .map(row -> applyToAdmin(row, IDIR_DOMAIN.equals(row.domain()) ? idir : bceid))
+        .toList();
   }
 
   /**
@@ -195,15 +228,18 @@ public class AssignmentRowEnrichmentService {
    * answered, the rest go out {@link #LOOKUP_CONCURRENCY} at a time, and a
    * failure among them stops any that have not started.
    */
-  private Map<String, UserLookupIdirUserDto> lookUp(
-      DirectoryEnv directory, Set<String> unresolved) {
+  private Map<String, Person> lookUp(
+      DirectoryEnv directory, String domain, Set<String> unresolved) {
 
-    Map<String, UserLookupIdirUserDto> resolved = new ConcurrentHashMap<>();
+    Map<String, Person> resolved = new ConcurrentHashMap<>();
+    if (unresolved.isEmpty()) {
+      return resolved;
+    }
     Instant now = Instant.now();
 
     List<String> toLookUp = new ArrayList<>();
     for (String guid : unresolved) {
-      Cached cached = resolvedByGuid.get(cacheKey(directory, guid));
+      Cached cached = resolvedByGuid.get(cacheKey(directory, domain, guid));
       if (cached != null && cached.isFresh(now)) {
         resolved.put(guid, cached.user());
       } else {
@@ -221,7 +257,7 @@ public class AssignmentRowEnrichmentService {
       return resolved;
     }
 
-    if (!lookUpOne(directory, toLookUp.get(0), resolved)) {
+    if (!lookUpOne(directory, domain, toLookUp.get(0), resolved)) {
       return resolved;
     }
 
@@ -236,7 +272,7 @@ public class AssignmentRowEnrichmentService {
         executor.submit(() -> {
           permits.acquireUninterruptibly();
           try {
-            if (!failed.get() && !lookUpOne(directory, guid, resolved)) {
+            if (!failed.get() && !lookUpOne(directory, domain, guid, resolved)) {
               failed.set(true);
             }
           } finally {
@@ -246,8 +282,8 @@ public class AssignmentRowEnrichmentService {
       }
     }
 
-    log.debug("Resolved {} of {} unnamed user(s) against the directory.",
-        resolved.size(), unresolved.size());
+    log.debug("Resolved {} of {} unnamed {} user(s) against the directory.",
+        resolved.size(), unresolved.size(), domain);
     return resolved;
   }
 
@@ -257,12 +293,12 @@ public class AssignmentRowEnrichmentService {
    * @return false when the directory could not be reached, so the caller stops
    */
   private boolean lookUpOne(
-      DirectoryEnv directory, String guid, Map<String, UserLookupIdirUserDto> resolved) {
+      DirectoryEnv directory, String domain, String guid, Map<String, Person> resolved) {
 
     try {
-      userLookupClient.getIdirDetailByGuid(directory, guid).ifPresent(user -> {
+      fetch(directory, domain, guid).ifPresent(user -> {
         resolved.put(guid, user);
-        remember(directory, guid, user);
+        remember(directory, domain, guid, user);
       });
       return true;
     } catch (RuntimeException e) {
@@ -274,22 +310,31 @@ public class AssignmentRowEnrichmentService {
     }
   }
 
-  private void remember(DirectoryEnv directory, String guid, UserLookupIdirUserDto user) {
+  private Optional<Person> fetch(DirectoryEnv directory, String domain, String guid) {
+    if (BCEID_DOMAIN.equals(domain)) {
+      return userLookupClient
+          .getBusinessBceid(directory, UserLookupClient.SearchBy.USER_GUID, guid)
+          .map(Person::of);
+    }
+    return userLookupClient.getIdirDetailByGuid(directory, guid).map(Person::of);
+  }
+
+  private void remember(DirectoryEnv directory, String domain, String guid, Person user) {
     if (resolvedByGuid.size() >= RESOLVED_SWEEP_THRESHOLD) {
       Instant now = Instant.now();
       resolvedByGuid.values().removeIf(cached -> !cached.isFresh(now));
     }
-    resolvedByGuid.put(cacheKey(directory, guid), new Cached(user, Instant.now()));
+    resolvedByGuid.put(cacheKey(directory, domain, guid), new Cached(user, Instant.now()));
   }
 
-  /** Per directory: the same GUID means nothing across environments. */
-  private static String cacheKey(DirectoryEnv directory, String guid) {
-    return directory + "|" + guid.toUpperCase(Locale.ROOT);
+  /** Per directory and domain: the same GUID means nothing across environments. */
+  private static String cacheKey(DirectoryEnv directory, String domain, String guid) {
+    return directory + "|" + domain + "|" + guid.toUpperCase(Locale.ROOT);
   }
 
   /** As {@link #guidNeedingLookup}, for an administrator row. */
   private static Optional<String> adminGuidNeedingLookup(CssAdministratorRowDto row) {
-    if (!IDIR_DOMAIN.equals(row.domain())
+    if (!isResolvableDomain(row.domain())
         || notBlank(row.firstName()) || notBlank(row.lastName())) {
       return Optional.empty();
     }
@@ -297,9 +342,9 @@ public class AssignmentRowEnrichmentService {
   }
 
   private static CssAdministratorRowDto applyToAdmin(
-      CssAdministratorRowDto row, Map<String, UserLookupIdirUserDto> resolved) {
+      CssAdministratorRowDto row, Map<String, Person> resolved) {
 
-    UserLookupIdirUserDto user = adminGuidNeedingLookup(row)
+    Person user = adminGuidNeedingLookup(row)
         .map(resolved::get)
         .orElse(null);
 
@@ -324,19 +369,21 @@ public class AssignmentRowEnrichmentService {
   }
 
   /**
-   * The GUID to look up, when this row is an IDIR user CSS could not name.
+   * The GUID to look up, when this row is a user CSS could not name.
    *
    * <p>A row with a name is left alone: CSS is the more current source for
    * somebody who has signed in, and resolving them again would cost a call per
    * user to change nothing.
    *
-   * <p>BCeID rows are not resolved here even though the directory could - the
-   * organisation rule that governs reading a Business BCeID user has no obvious
-   * reading on a row the administrator is already entitled to see, and guessing
-   * at it is worse than leaving it.
+   * <p>Business BCeID rows are resolved too. This only ever runs for a requester
+   * who may see every row - an IDIR administrator, or an internal caller; a
+   * BCeID administrator's listing goes through {@link AssignmentVisibilityService},
+   * which filters by organisation and names the rows it keeps. Without this an
+   * external user granted access before signing in showed as
+   * {@code <guid>@bceidbusiness} with no name or email.
    */
   private static Optional<String> guidNeedingLookup(CssUserRoleRowDto row) {
-    if (!IDIR_DOMAIN.equals(row.domain()) || hasName(row)) {
+    if (!isResolvableDomain(row.domain()) || hasName(row)) {
       return Optional.empty();
     }
     // The row's own GUID. Parsing it back out of `username` worked only while
@@ -344,6 +391,10 @@ public class AssignmentRowEnrichmentService {
     // screens for above - but it read a display name for a federated one, which
     // is the same confusion that emptied the BCeID listing.
     return Optional.ofNullable(row.userGuid()).filter(guid -> !guid.isBlank());
+  }
+
+  private static boolean isResolvableDomain(String domain) {
+    return IDIR_DOMAIN.equals(domain) || BCEID_DOMAIN.equals(domain);
   }
 
   private static boolean hasName(CssUserRoleRowDto row) {
@@ -355,9 +406,9 @@ public class AssignmentRowEnrichmentService {
   }
 
   private static CssUserRoleRowDto apply(
-      CssUserRoleRowDto row, Map<String, UserLookupIdirUserDto> resolved) {
+      CssUserRoleRowDto row, Map<String, Person> resolved) {
 
-    UserLookupIdirUserDto user = guidNeedingLookup(row)
+    Person user = guidNeedingLookup(row)
         .map(resolved::get)
         .orElse(null);
 

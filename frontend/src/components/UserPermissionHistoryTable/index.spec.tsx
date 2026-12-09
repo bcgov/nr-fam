@@ -97,4 +97,67 @@ describe("UserPermissionHistoryTable", () => {
         const cells = within(row).getAllByRole("cell");
         expect(cells[cells.length - 1]).toHaveTextContent(PLACE_HOLDER);
     });
+
+    describe("Activity", () => {
+        it("says a delegation made somebody a delegated admin", async () => {
+            getHistory.mockResolvedValue({
+                data: [
+                    auditRow({
+                        privilege_details: {
+                            permission_type: "Delegated Admin",
+                            roles: [
+                                {
+                                    role: "FOM_SUBMITTER",
+                                    role_display_name: "Submitter",
+                                },
+                            ],
+                        },
+                    }),
+                ],
+            });
+            renderTable();
+
+            expect(
+                await screen.findByText("Delegated admin added")
+            ).toBeInTheDocument();
+            // Still names the role they may grant.
+            expect(screen.getByText("Submitter")).toBeInTheDocument();
+        });
+
+        it("says when an application admin is removed", async () => {
+            getHistory.mockResolvedValue({
+                data: [
+                    auditRow({
+                        privilege_change_type_code: "REVOKE",
+                        privilege_change_type_description: "Role removed",
+                        privilege_details: {
+                            permission_type: "Application Admin",
+                            roles: [{ role: "APP_ADMIN_6538_DEV" }],
+                        },
+                    }),
+                ],
+            });
+            renderTable();
+
+            expect(
+                await screen.findByText("Application admin removed")
+            ).toBeInTheDocument();
+        });
+
+        it("leaves an ordinary grant as it was described", async () => {
+            getHistory.mockResolvedValue({
+                data: [
+                    auditRow({
+                        privilege_details: {
+                            permission_type: "End User",
+                            roles: [{ role: "FREP_VIEWER" }],
+                        },
+                    }),
+                ],
+            });
+            renderTable();
+
+            expect(await screen.findByText("Role added")).toBeInTheDocument();
+        });
+    });
 });
