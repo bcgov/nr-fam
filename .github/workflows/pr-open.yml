@@ -93,6 +93,6 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 1
     steps:
-      - uses: bcgov/actions/workflow-results@79aefe3a7abb2d0d00b1b3ea4cfbf12727a10638 # v0.9.0
+      - uses: bcgov/actions/workflow-results@92b2d30258fc67af14cdaa1b6ffddbf6dce86118 # v0.17.0
         with:
           needs: ${{ toJson(needs) }}
