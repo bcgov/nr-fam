@@ -58,3 +58,4 @@ jobs:
         with:
           title: "Cert Keeper failed"
           notify_codeowners: "never"
+          notify_users: "DerekRoberts,arcshiftsolutions"
