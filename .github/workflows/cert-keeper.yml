@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      issues: write
     timeout-minutes: 10
     steps:
       - name: Require pre-supplied TLS secrets
@@ -38,7 +39,7 @@ jobs:
             exit 1
           fi
 
-      - uses: bcgov/actions-openshift/cert-keeper@47805d2fc4e919382757c1fbeb68d39313abe64f # v0.11.0
+      - uses: bcgov/actions-openshift/cert-keeper@3005fc32a76ba3751ea3ab29e3fb731cafbeb40e # v1.0.0
         with:
           hostname: forestaccess.nrs.gov.bc.ca
           route_name: nr-fam-vanity-url
@@ -50,3 +51,10 @@ jobs:
           oc_namespace: ${{ secrets.OC_NAMESPACE }}
           oc_server: ${{ vars.OC_SERVER }}
           oc_token: ${{ secrets.OC_TOKEN }}
+
+      - name: Notify on failure
+        if: failure() && inputs.dry_run == 'false'
+        uses: bcgov/actions/workflow-notifier@4e1b94f9b87caa951ea18ff325024fd144b97c12 # v1.0.0
+        with:
+          title: "Cert Keeper failed"
+          notify_codeowners: "never"
