@@ -30,7 +30,7 @@
         "e2e:report": "playwright show-report"
     },
     "dependencies": {
-        "@bcgov-nr/nr-theme": "~1.8.9",
+        "@bcgov-nr/nr-theme": "~1.9.0",
         "@carbon/icons-react": "^11.86.0",
         "@carbon/react": "^1.105.0",
         "@carbon/type": "^11.31.0",
