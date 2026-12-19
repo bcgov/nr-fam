@@ -65,7 +65,7 @@ services:
 
   frontend:
     container_name: fam-frontend
-    image: node:22
+    image: node:26
     working_dir: /app
     # install-frontend deliberately installs nothing under client-code-gen: the
     # generated client declares axios as a peer dependency, and a second copy
