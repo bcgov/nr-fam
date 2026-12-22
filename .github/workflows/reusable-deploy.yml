@@ -110,7 +110,7 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       triggered: ${{ steps.deploy.outputs.triggered }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # Job-level so each step's `if:` below can read it - a step's own `env` is
       # not available to that step's own `if`.
@@ -126,7 +126,7 @@ jobs:
     steps:
       # The deployer action checks out internally, but the Keycloak script runs
       # before it, so check out here to make ./.github/scripts available.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # Idempotently create FAM's user-lookup service-account client in each
       # realm and assign the scopes nr-user-lookup-api enforces.
@@ -326,7 +326,7 @@ jobs:
     name: Deploy (${{ matrix.name }})
     environment: ${{ inputs.environment }}
     needs: [init]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       matrix:
