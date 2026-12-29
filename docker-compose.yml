@@ -18,7 +18,7 @@ x-postgres-vars: &postgres-vars
 
 services:
   database:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     container_name: fam-database
     environment:
       POSTGRES_USER: *POSTGRES_USER
